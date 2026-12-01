@@ -77,7 +77,7 @@ Any 1.47B board; replace COM9; hold BOOT while pressing RESET if it will not ent
 python -m esptool --chip esp32s3 -p COM9 -b 460800 write_flash 0x0 firmware\imsai_clock_merged_0x0.bin
 ```
 
-SHA-256 `5512173704C94A5F0F4F8CD8463B3688B95F3A99CA9A773E178B1B696CAC010C`
+SHA-256 `6358DF1F59BE857F4A8DBF0065C6A8A2C3E7C33DEB092F4DA68DBB87ADCC0214`
 
 Then run `python tools\set_wifi.py COM9` and `python tools\set_time.py COM9` (time zone).
 

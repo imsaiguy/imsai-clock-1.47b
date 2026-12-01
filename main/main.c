@@ -685,7 +685,7 @@ static void nx_draw_lit(int d, int ox, int oy)        // a lit digit (box top-le
             if (dd > 8.0f) continue;
             int x = ox - NX_PAD + i, y = oy - NX_PAD + j;
             float glow = 0.55f * expf(-dd / 2.5f) + 0.28f * expf(-dd / 6.0f);
-            add_px(x, y, 255 * glow * 0.55f, 105 * glow * 0.55f, 10 * glow * 0.55f);
+            add_px(x, y, 255 * glow * 0.55f, 76 * glow * 0.55f, 6 * glow * 0.55f);      // the glow is redder than the wire
             blend(x, y, clamp01(2.9f - dd), 255, 160, 20);                   // the wire: a thick amber-yellow tube of light
             blend(x, y, clamp01(1.6f - dd) * 0.9f, 255, 232, 140);           // its hot pale-yellow centre
         }
@@ -729,7 +729,7 @@ static void nx_lit_tube(int t)                        // a lit tube: orange haze
             float d = nx_sd(x + 0.5f, y + 0.5f, cx);
             if (d > -1.0f) continue;
             float h = (0.55f + 0.45f * (1.0f - fabsf(x + 0.5f - cx) / (NX_TW / 2.0f))) * clamp01(-d / 3.0f);
-            add_px(x, y, 150 * h, 62 * h, 4 * h);
+            add_px(x, y, 155 * h, 46 * h, 3 * h);                              // redder than the wire
         }
     }
 }
