@@ -1308,7 +1308,7 @@ void app_main(void)
     ESP_LOGI(TAG, "Free internal heap %u bytes, free PSRAM %u bytes", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-    enter_show(SHOW_SCENE);                        // after a reset: the title scene first
+    enter_show(SHOW_NIXIE);                        // after a reset: the Nixie clock first (BOOT then goes on to the title scene)
     wifi_start();                                  // after the screen is up; gets the time from NTP once connected
     ESP_LOGI(TAG, "Free internal heap after Wi-Fi: %u bytes", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 

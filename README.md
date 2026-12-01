@@ -3,7 +3,7 @@
 For the Waveshare ESP32-S3-LCD-1.47B (ST7789, 172 x 320, used as landscape 320 x 172).
 
 Five screens, changed by pressing the **BOOT** button (GPIO 0, low while pressed, 10K pull-up on the board; RESET only
-restarts the chip). After a reset it starts on the first screen. The on-board RGB LED (GPIO 38, WS2812B, byte order R,G,B)
+restarts the chip). After a reset it starts on the Nixie clock (screen 5); the next press goes round to the title scene (screen 1). The on-board RGB LED (GPIO 38, WS2812B, byte order R,G,B)
 shows which screen is up.
 
 | # | Screen | LED |
@@ -77,7 +77,7 @@ Any 1.47B board; replace COM9; hold BOOT while pressing RESET if it will not ent
 python -m esptool --chip esp32s3 -p COM9 -b 460800 write_flash 0x0 firmware\imsai_clock_merged_0x0.bin
 ```
 
-SHA-256 `6358DF1F59BE857F4A8DBF0065C6A8A2C3E7C33DEB092F4DA68DBB87ADCC0214`
+SHA-256 `E030337C4FC102DF0473013B0DFD919C84AAA61D558C61C8EBE077E79EDC57D3`
 
 Then run `python tools\set_wifi.py COM9` and `python tools\set_time.py COM9` (time zone).
 
