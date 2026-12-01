@@ -483,6 +483,88 @@ static void draw_time(const char *text)                            // text is "H
 }
 
 // ------------------------------------------------------------------------------
+// The second clock: old-school red seven-segment LED digits on black. Unlit segments show very faintly,
+// lit ones are bright red with a soft glow and a lighter core, like a real LED display.
+// Each segment is a hexagon: half thickness LED_T, half length L (tip to tip), anti-aliased by its distance.
+// ------------------------------------------------------------------------------
+#define LD_W      38                                  // digit width
+#define LD_H      92                                  // digit height
+#define LD_GAP    6                                   // between cells
+#define LD_COLON  14                                  // width of a colon cell
+#define LED_T     3.5f                                // half the segment thickness
+#define LED_E     1.1f                                // pulls each segment end back: leaves a ~1.5 px gap between segments
+#define LD_TOTAL  (6 * LD_W + 2 * LD_COLON + 7 * LD_GAP)
+static const uint8_t seg_digit[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };   // bits: a b c d e f g
+
+static int seg_x0(void)  { return (W - LD_TOTAL) / 2; }
+static int seg_y0(void)  { return (H - LD_H) / 2; }
+static int led_band_y0(void) { return seg_y0() - 10; }
+static int led_band_y1(void) { return seg_y0() + LD_H + 10; }
+
+static void led_seg(float cx, float cy, float L, bool horiz, float grow, float alpha, float r, float g, float b)
+{
+    float hx = horiz ? L : LED_T, hy = horiz ? LED_T : L;
+    int x0 = (int)floorf(cx - hx - grow - 2), x1 = (int)ceilf(cx + hx + grow + 2);
+    int y0 = (int)floorf(cy - hy - grow - 2), y1 = (int)ceilf(cy + hy + grow + 2);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float dx = fabsf(x + 0.5f - cx), dy = fabsf(y + 0.5f - cy);
+            float along = horiz ? dx : dy, across = horiz ? dy : dx;
+            float d = fmaxf(across - LED_T, (along + across - L) * 0.70710678f);   // signed distance to the hexagon
+            blend(x, y, clamp01(0.5f - (d - grow)) * alpha, r, g, b);
+        }
+    }
+}
+
+static void led_dot(float cx, float cy, float grow, float alpha, float r, float g, float b)   // colon dot: a small rounded square
+{
+    const float half = 4.0f, rad = 1.5f;
+    for (int y = (int)(cy - half - grow - 2); y <= (int)(cy + half + grow + 2); y++) {
+        for (int x = (int)(cx - half - grow - 2); x <= (int)(cx + half + grow + 2); x++) {
+            float qx = fabsf(x + 0.5f - cx) - (half - rad), qy = fabsf(y + 0.5f - cy) - (half - rad);
+            float d = sqrtf(fmaxf(qx, 0) * fmaxf(qx, 0) + fmaxf(qy, 0) * fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - rad;
+            blend(x, y, clamp01(0.5f - (d - grow)) * alpha, r, g, b);
+        }
+    }
+}
+
+static void draw_led_time(const char *text)                        // text is "HH:MM:SS" (' ' = blank cell)
+{
+    target = fb;
+    for (int y = led_band_y0(); y <= led_band_y1(); y++) memset(&fb[y * W], 0, W * sizeof(uint16_t));
+    // passes: 0 faint unlit segments, 1-2 glow, 3 bright body, 4 light core
+    static const float grow_[5]  = { 0.0f, 5.0f, 2.5f, 0.0f, -1.9f };
+    static const float alpha_[5] = { 1.0f, 0.09f, 0.16f, 1.0f, 0.45f };
+    static const float col[5][3] = { {40, 6, 6}, {255, 20, 10}, {255, 20, 10}, {255, 32, 24}, {255, 135, 115} };
+    for (int pass = 0; pass < 5; pass++) {
+        int x = seg_x0();
+        const int y0 = seg_y0();
+        for (int c = 0; c < CELLS; c++) {
+            if (cell_kind[c] == ':') {
+                if (pass > 0) {
+                    led_dot(x + LD_COLON / 2.0f, y0 + LD_H * 0.30f, grow_[pass], alpha_[pass], col[pass][0], col[pass][1], col[pass][2]);
+                    led_dot(x + LD_COLON / 2.0f, y0 + LD_H * 0.70f, grow_[pass], alpha_[pass], col[pass][0], col[pass][1], col[pass][2]);
+                }
+                x += LD_COLON + LD_GAP;
+                continue;
+            }
+            int mask = text[c] == ' ' ? 0 : seg_digit[text[c] - '0'];
+            float xl = x + LED_T, xr = x + LD_W - LED_T, xm = x + LD_W / 2.0f;
+            float yt = y0 + LED_T, yb = y0 + LD_H - LED_T, ym = y0 + LD_H / 2.0f;
+            float Lh = (xr - xm) - LED_E, Lv = (ym - yt) / 2.0f - LED_E;
+            float cxs[7] = { xm, xr, xr, xm, xl, xl, xm };                      // a b c d e f g
+            float cys[7] = { yt, (yt + ym) / 2, (ym + yb) / 2, yb, (ym + yb) / 2, (yt + ym) / 2, ym };
+            for (int s = 0; s < 7; s++) {
+                if (pass > 0 && !(mask >> s & 1)) continue;                     // glow, body and core only for lit segments
+                bool horiz = (s == 0 || s == 3 || s == 6);
+                led_seg(cxs[s], cys[s], horiz ? Lh : Lv, horiz, grow_[pass], alpha_[pass], col[pass][0], col[pass][1], col[pass][2]);
+            }
+            x += LD_W + LD_GAP;
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------
 // Display transfer. After the first full picture of a screen, the photo and the clock only send the
 // rows that change (the rows with LEDs, or the band with the digits).
 // ------------------------------------------------------------------------------
@@ -721,6 +803,8 @@ static void dump_frame(void)                                       // "FB" row l
     free(line);
 }
 
+static int pending_show = -1;                                      // "S<n>" over USB: the main loop switches to screen n
+
 static void poll_serial(void)                                      // called from the main loop; never blocks
 {
     static char buf[160];
@@ -750,6 +834,8 @@ static void poll_serial(void)                                      // called fro
                 nvs_save("pass", wifi_pass);
                 ESP_LOGI(TAG, "WIFI saved network \"%s\" (%s password)", wifi_ssid, wifi_pass[0] ? "with" : "no");
                 if (wifi_up) wifi_apply();
+            } else if (len == 2 && buf[0] == 'S' && buf[1] >= '0' && buf[1] <= '9') {   // "S0".."S3": show that screen (like pressing BOOT)
+                pending_show = buf[1] - '0';
             } else if (len == 1 && buf[0] == 'N') {                // "N": start the NTP request over now
                 if (wifi_ip) ntp_start("asked over USB");
                 else ESP_LOGW(TAG, "NTP: not connected to Wi-Fi (%s)", wifi_state);
@@ -777,8 +863,8 @@ static void poll_serial(void)                                      // called fro
 // ------------------------------------------------------------------------------
 // The three screens
 // ------------------------------------------------------------------------------
-typedef enum { SHOW_SCENE, SHOW_PHOTO, SHOW_CLOCK, SHOW_COUNT } show_t;
-static const char *const show_name[SHOW_COUNT] = { "ImsaiGuy title scene", "IMSAI front panel", "clock" };
+typedef enum { SHOW_SCENE, SHOW_PHOTO, SHOW_CLOCK, SHOW_LEDCLOCK, SHOW_COUNT } show_t;
+static const char *const show_name[SHOW_COUNT] = { "ImsaiGuy title scene", "IMSAI front panel", "jelly clock", "LED clock" };
 
 static show_t show;
 static int led_y0, led_y1;                        // screen rows that contain LED glow
@@ -790,7 +876,7 @@ static int led_frame_now(void)                    // the recording plays on in r
     return (int)((esp_timer_get_time() * LED_FPS / 1000000) % LED_FRAMES);
 }
 
-static void draw_clock_now(time_t now)
+static void draw_clock_now(time_t now)            // draws the clock screen that is up (jelly or LED)
 {
     struct tm tm;
     localtime_r(&now, &tm);
@@ -798,7 +884,8 @@ static void draw_clock_now(time_t now)
     int h12 = tm.tm_hour % 12;                     // 12-hour clock: 12:00:00 at midnight and noon, 1..12 otherwise
     if (h12 == 0) h12 = 12;
     snprintf(text, sizeof text, "%2d:%02d:%02d", h12, tm.tm_min, tm.tm_sec);   // hour 1..9 gets a blank in front, not a zero
-    draw_time(text);
+    if (show == SHOW_LEDCLOCK) draw_led_time(text);
+    else draw_time(text);
 }
 
 static void enter_show(show_t s)                  // put a screen up in full
@@ -816,6 +903,12 @@ static void enter_show(show_t s)                  // put a screen up in full
         last_k = led_frame_now();
         draw_leds(fb, last_k);
         rgb_set(RGB_LEVEL, 0, 0);
+        break;
+    case SHOW_LEDCLOCK:
+        memset(fb, 0, FB_BYTES);                  // black ground; the digits are drawn on it
+        last_sec = time(NULL);
+        draw_clock_now(last_sec);
+        rgb_set(RGB_LEVEL, RGB_LEVEL * 2 / 3, 0);  // amber
         break;
     default:
         memcpy(fb, clock_store, FB_BYTES);
@@ -927,6 +1020,11 @@ void app_main(void)
     while (true) {
         poll_serial();
         ntp_watch();
+        if (pending_show >= 0) {
+            int s = pending_show;
+            pending_show = -1;
+            if (s < SHOW_COUNT) { enter_show((show_t)s); continue; }
+        }
 
         int64_t now_us = esp_timer_get_time();
         if (gpio_get_level(PIN_BTN) == 0) {
@@ -950,12 +1048,13 @@ void app_main(void)
                 last_k = k;
                 continue;
             }
-        } else if (show == SHOW_CLOCK) {
+        } else if (show == SHOW_CLOCK || show == SHOW_LEDCLOCK) {
             time_t now = time(NULL);
             if (now != last_sec) {
                 wait_sent();
                 draw_clock_now(now);
-                send_rows(band_y0(), band_y1());   // only the band with the digits
+                if (show == SHOW_LEDCLOCK) send_rows(led_band_y0(), led_band_y1());
+                else send_rows(band_y0(), band_y1());   // only the band with the digits
                 last_sec = now;
                 continue;
             }
