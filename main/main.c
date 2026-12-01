@@ -565,6 +565,289 @@ static void draw_led_time(const char *text)                        // text is "H
 }
 
 // ------------------------------------------------------------------------------
+// The third clock: Nixie tubes. Six glass tubes with an anode mesh, a faint stack of unlit cathode digits,
+// and the lit digit as a thin orange wire with a neon glow. The tubes, mesh and unlit cathodes are drawn once
+// (the first time this screen is shown) into a store in PSRAM; each second only the lit digits and dots are redrawn.
+// A blank cell (hour 1..9) leaves that tube dark.
+// ------------------------------------------------------------------------------
+#define NX_TW     42                                  // tube width
+#define NX_TOP    8                                   // top of the glass dome
+#define NX_BOT    140                                 // bottom of the glass
+#define NX_DW     30                                  // digit box
+#define NX_DH     72
+#define NX_DY     38                                  // top of the digit box
+#define NX_PAD    9                                   // room for the glow around a digit
+#define NX_MAXSEG 64
+static const int nx_tx[6] = { 12, 58, 116, 162, 220, 266 };       // left edge of each tube
+static float nx_seg[10][NX_MAXSEG][4];                // each digit as short wire segments (x0, y0, x1, y1) in its box
+static int nx_n[10];
+static uint8_t nx_d[(NX_DW + 2 * NX_PAD) * (NX_DH + 2 * NX_PAD)];   // distance to the wire, in 1/16 px
+static uint16_t *nixie_store;
+static uint8_t *nx_mesh;                              // honeycomb wire coverage 0..255 over the whole screen (0 outside the glass)
+
+static inline void add_px(int x, int y, float r, float g, float b)        // add light to a pixel
+{
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    float orr, og, ob;
+    unpack(target[y * W + x], &orr, &og, &ob);
+    target[y * W + x] = pack(orr + r, og + g, ob + b);
+}
+
+static void nx_line(int d, float x0, float y0, float x1, float y1)
+{
+    if (nx_n[d] >= NX_MAXSEG) return;
+    float *s = nx_seg[d][nx_n[d]++];
+    s[0] = x0; s[1] = y0; s[2] = x1; s[3] = y1;
+}
+
+static void nx_arc(int d, float cx, float cy, float rx, float ry, float a0, float a1, int n)   // elliptical arc, angles in degrees
+{
+    float px = 0, py = 0;
+    for (int i = 0; i <= n; i++) {
+        float a = (a0 + (a1 - a0) * i / n) * (3.14159265f / 180.0f);
+        float x = cx + rx * cosf(a), y = cy + ry * sinf(a);
+        if (i) nx_line(d, px, py, x, y);
+        px = x; py = y;
+    }
+}
+
+static void nx_bez(int d, float x0, float y0, float x1, float y1, float x2, float y2, int n)   // quadratic curve
+{
+    float px = x0, py = y0;
+    for (int i = 1; i <= n; i++) {
+        float t = (float)i / n, u = 1 - t;
+        float x = u * u * x0 + 2 * u * t * x1 + t * t * x2, y = u * u * y0 + 2 * u * t * y1 + t * t * y2;
+        nx_line(d, px, py, x, y);
+        px = x; py = y;
+    }
+}
+
+static void nx_cub(int d, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, int n)   // cubic curve
+{
+    float px = x0, py = y0;
+    for (int i = 1; i <= n; i++) {
+        float t = (float)i / n, u = 1 - t;
+        float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, e = t * t * t;
+        float x = a * x0 + b * x1 + c * x2 + e * x3, y = a * y0 + b * y1 + c * y2 + e * y3;
+        nx_line(d, px, py, x, y);
+        px = x; py = y;
+    }
+}
+
+static void nx_build_digits(void)                     // the wire shapes (Burroughs style), in a 30 x 72 box
+{
+    memset(nx_n, 0, sizeof nx_n);
+    nx_arc(0, 15, 15, 15, 15, 180, 360, 14); nx_line(0, 30, 15, 30, 57); nx_arc(0, 15, 57, 15, 15, 0, 180, 14); nx_line(0, 0, 57, 0, 15);
+    nx_line(1, 15, 0, 15, 72);                                                            // just a straight stroke, no hat
+    nx_arc(2, 15, 16, 14, 16, 180, 395, 16); nx_cub(2, 26.5f, 25.2f, 17, 42, 4, 56, 1, 71, 18); nx_line(2, 1, 71, 29, 71);   // the diagonal is a curve
+    nx_line(3, 2, 0, 28, 0); nx_line(3, 28, 0, 11, 31); nx_line(3, 11, 31, 8.9f, 33.2f); nx_arc(3, 14, 52, 15, 20, 250, 500, 18);
+    nx_line(4, 22, 72, 22, 0); nx_line(4, 22, 0, 0, 50); nx_line(4, 0, 50, 30, 50);
+    nx_line(5, 28, 0, 3, 0); nx_line(5, 3, 0, 3, 30); nx_line(5, 3, 29.5f, 2.3f, 31.1f); nx_arc(5, 15, 46, 15.5f, 26, 215, 505, 22);   // a bigger, higher bowl that still ends on the baseline
+    nx_bez(6, 24, 0, 0, 8, 0, 52, 14); nx_arc(6, 15, 52, 15, 20, 0, 360, 28);
+    nx_line(7, 0, 0, 30, 0); nx_line(7, 30, 0, 9, 72);
+    nx_arc(8, 15, 17, 12.5f, 17, 0, 360, 24); nx_arc(8, 15, 53, 15, 19, 0, 360, 28);
+    nx_arc(9, 15, 20, 15, 20, 0, 360, 28); nx_bez(9, 30, 20, 30, 62, 4, 71.5f, 14);
+}
+
+static void nx_dist(int d)                            // fills nx_d with the distance of every pixel around digit d to its wire
+{
+    const int bw = NX_DW + 2 * NX_PAD, bh = NX_DH + 2 * NX_PAD;
+    memset(nx_d, 255, sizeof nx_d);
+    for (int k = 0; k < nx_n[d]; k++) {
+        float x0 = nx_seg[d][k][0] + NX_PAD, y0 = nx_seg[d][k][1] + NX_PAD, x1 = nx_seg[d][k][2] + NX_PAD, y1 = nx_seg[d][k][3] + NX_PAD;
+        float vx = x1 - x0, vy = y1 - y0, inv = 1.0f / (vx * vx + vy * vy + 1e-6f);
+        int ix0 = (int)floorf(fminf(x0, x1) - 8), ix1 = (int)ceilf(fmaxf(x0, x1) + 8);
+        int iy0 = (int)floorf(fminf(y0, y1) - 8), iy1 = (int)ceilf(fmaxf(y0, y1) + 8);
+        if (ix0 < 0) ix0 = 0;
+        if (iy0 < 0) iy0 = 0;
+        if (ix1 > bw - 1) ix1 = bw - 1;
+        if (iy1 > bh - 1) iy1 = bh - 1;
+        for (int y = iy0; y <= iy1; y++) {
+            for (int x = ix0; x <= ix1; x++) {
+                float wx = x + 0.5f - x0, wy = y + 0.5f - y0;
+                float t = clamp01((wx * vx + wy * vy) * inv);
+                float dx = wx - t * vx, dy = wy - t * vy;
+                float dd = sqrtf(dx * dx + dy * dy) * 16.0f;
+                uint8_t q = dd > 254.0f ? 254 : (uint8_t)dd;
+                if (q < nx_d[y * bw + x]) nx_d[y * bw + x] = q;
+            }
+        }
+    }
+}
+
+static void nx_draw_lit(int d, int ox, int oy)        // a lit digit (box top-left at ox, oy): wire, hot core, glow
+{
+    const int bw = NX_DW + 2 * NX_PAD, bh = NX_DH + 2 * NX_PAD;
+    nx_dist(d);
+    for (int j = 0; j < bh; j++) {
+        for (int i = 0; i < bw; i++) {
+            float dd = nx_d[j * bw + i] * (1.0f / 16.0f);
+            if (dd > 8.0f) continue;
+            int x = ox - NX_PAD + i, y = oy - NX_PAD + j;
+            float glow = 0.55f * expf(-dd / 2.5f) + 0.28f * expf(-dd / 6.0f);
+            add_px(x, y, 255 * glow * 0.55f, 105 * glow * 0.55f, 10 * glow * 0.55f);
+            blend(x, y, clamp01(2.9f - dd), 255, 160, 20);                   // the wire: a thick amber-yellow tube of light
+            blend(x, y, clamp01(1.6f - dd) * 0.9f, 255, 232, 140);           // its hot pale-yellow centre
+        }
+    }
+}
+
+static void nx_draw_ghost(int d, int ox, int oy)      // an unlit cathode: a dim brown wire
+{
+    const int bw = NX_DW + 2 * NX_PAD, bh = NX_DH + 2 * NX_PAD;
+    nx_dist(d);
+    for (int j = 0; j < bh; j++) {
+        for (int i = 0; i < bw; i++) {
+            float dd = nx_d[j * bw + i] * (1.0f / 16.0f);
+            if (dd > 2.0f) continue;
+            blend(ox - NX_PAD + i, oy - NX_PAD + j, clamp01(1.3f - dd) * 0.22f, 150, 80, 35);
+        }
+    }
+}
+
+static inline float nx_sd(float x, float y, float cx);
+
+static inline float nx_hex(float px, float py)        // 1 on a honeycomb wire, 0 between (cells 6 px wide)
+{
+    const float w = 6.0f, rx = 1.0f, ry = 1.7320508f;
+    float x = px / w, y = py / w;
+    float ax = x - rx * floorf(x / rx) - rx * 0.5f, ay = y - ry * floorf(y / ry) - ry * 0.5f;
+    float x2 = x - 0.5f, y2 = y - ry * 0.5f;
+    float bx = x2 - rx * floorf(x2 / rx) - rx * 0.5f, by = y2 - ry * floorf(y2 / ry) - ry * 0.5f;
+    float gx = ax, gy = ay;                                       // vector to the nearest cell centre
+    if (bx * bx + by * by < ax * ax + ay * ay) { gx = bx; gy = by; }
+    gx = fabsf(gx); gy = fabsf(gy);
+    float c = fmaxf(gx * 0.5f + gy * 0.8660254f, gx);             // hexagon "radius": the wire is at 0.5
+    return clamp01(1.05f - (0.5f - c) * w);
+}
+
+static void nx_lit_tube(int t)                        // a lit tube: orange haze fills the glass, the dark mesh stands in front of it
+{
+    float cx = nx_tx[t] + NX_TW / 2.0f;
+    for (int y = NX_TOP; y <= NX_BOT; y++) {
+        for (int x = nx_tx[t]; x < nx_tx[t] + NX_TW; x++) {
+            float d = nx_sd(x + 0.5f, y + 0.5f, cx);
+            if (d > -1.0f) continue;
+            float h = (0.55f + 0.45f * (1.0f - fabsf(x + 0.5f - cx) / (NX_TW / 2.0f))) * clamp01(-d / 3.0f);
+            add_px(x, y, 150 * h, 62 * h, 4 * h);
+        }
+    }
+}
+
+static void nx_mesh_front(int t)                      // darken the pixels of the mesh wires (call after the digit is drawn)
+{
+    for (int y = NX_TOP; y <= NX_BOT; y++) {
+        for (int x = nx_tx[t]; x < nx_tx[t] + NX_TW; x++) {
+            uint8_t m = nx_mesh[y * W + x];
+            if (!m) continue;
+            float orr, og, ob;
+            unpack(target[y * W + x], &orr, &og, &ob);
+            float lum = clamp01(og / 210.0f);                                // the bright wire is dimmed less than the haze
+            float k = 1.0f - 0.62f * m * (1.0f / 255.0f) * (1.0f - 0.7f * lum);
+            target[y * W + x] = pack(orr * k, og * k, ob * k);
+        }
+    }
+}
+
+static void nx_dot(float cx, float cy)                // a neon dot of the colon
+{
+    for (int y = (int)(cy - 13); y <= (int)(cy + 13); y++) {
+        for (int x = (int)(cx - 13); x <= (int)(cx + 13); x++) {
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy, dist = sqrtf(dx * dx + dy * dy);
+            float over = fmaxf(dist - 3.5f, 0.0f);
+            float glow = 0.45f * expf(-over / 3.0f);
+            add_px(x, y, 255 * glow * 0.45f, 95 * glow * 0.45f, 15 * glow * 0.45f);
+            blend(x, y, clamp01(0.5f - (dist - 3.5f)), 255, 110, 30);
+            blend(x, y, clamp01(0.5f - (dist - 1.6f)) * 0.8f, 255, 210, 150);
+        }
+    }
+}
+
+static inline float nx_sd(float x, float y, float cx)  // signed distance to a tube's glass outline (< 0 inside)
+{
+    float r = NX_TW / 2.0f, cy = NX_TOP + r, d;
+    if (y < cy) { float dx = x - cx, dy = y - cy; d = sqrtf(dx * dx + dy * dy) - r; }
+    else d = fabsf(x - cx) - r;
+    return fmaxf(d, y - NX_BOT);
+}
+
+static void nx_render_bg(uint16_t *dst)               // the tubes without any lit digit, into dst
+{
+    target = dst;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = x + 0.5f, py = y + 0.5f, v = py / H;
+            float r = 8 + 6 * v, g = 5 + 4 * v, b = 4 + 3 * v;                // dark warm ground
+            int t = -1;
+            for (int k = 0; k < 6; k++) if (x >= nx_tx[k] - 5 && x < nx_tx[k] + NX_TW + 5) { t = k; break; }
+            if (y >= NX_BOT + 22) {                                           // the rail the tubes stand on
+                r = 30 + 6 * v; g = 22 + 4 * v; b = 17 + 3 * v;
+                if (y == NX_BOT + 22) { r = 85; g = 64; b = 46; }
+            }
+            if (t >= 0) {
+                float cx = nx_tx[t] + NX_TW / 2.0f;
+                if (y >= NX_BOT && y < NX_BOT + 22) {                         // brass ring, then the dark socket
+                    bool ring = y < NX_BOT + 12;
+                    float half = NX_TW / 2.0f + (ring ? 1.0f : 3.0f);
+                    float u = (px - cx) / half;
+                    if (fabsf(u) < 1.0f) {
+                        float s = cosf(u * 1.5707963f);
+                        float sh = 0.25f + 0.75f * s;
+                        if (ring) { r = 175 * sh; g = 135 * sh; b = 82 * sh; if (y == NX_BOT) { r *= 0.6f; g *= 0.6f; b *= 0.6f; } }
+                        else      { r = 62 * sh;  g = 50 * sh;  b = 42 * sh; }
+                    }
+                } else if (y < NX_BOT + 22) {
+                    float d = nx_sd(px, py, cx);
+                    if (d > 0 && d < 4) { float k = 1.0f - 0.45f * (1.0f - d / 4.0f); r *= k; g *= k; b *= k; }   // shadow around the glass
+                    if (d < 0) {
+                        float wc = 1.0f - fabsf(px - cx) / (NX_TW / 2.0f);                // warm tint toward the middle
+                        r = 20 + 18 * wc; g = 12 + 6 * wc; b = 8 + 1 * wc;
+                        float gx = px - (cx - 10.0f);                                      // a vertical gloss streak on the left
+                        float fade = clamp01((py - (NX_TOP + 12)) / 14.0f) * clamp01((NX_BOT - 14 - py) / 14.0f);
+                        float gl = expf(-gx * gx / (2 * 1.8f * 1.8f)) * 0.14f * fade;
+                        r += 255 * gl; g += 255 * gl; b += 255 * gl;
+                        if (py > NX_TOP + 8 && py < NX_BOT - 2) {                          // anode mesh: a honeycomb of wire
+                            float m = nx_hex(px, py) * clamp01((-d - 2.0f) / 3.0f);
+                            nx_mesh[y * W + x] = (uint8_t)(m * 255.0f);
+                            m *= 0.5f;
+                            r += (125 - r) * m; g += (82 - g) * m; b += (36 - b) * m;
+                        }
+                        float rim = clamp01(1.0f - fabsf(d + 0.8f) / 0.9f) * 0.8f;        // the glass edge
+                        r += (100 - r) * rim; g += (84 - g) * rim; b += (70 - b) * rim;
+                    }
+                }
+            }
+            dst[y * W + x] = pack(r, g, b);
+        }
+    }
+    for (int k = 0; k < 6; k++) {                                                  // the unlit cathodes stacked behind
+        for (int d = 0; d < 10; d++) nx_draw_ghost(d, nx_tx[k] + (NX_TW - NX_DW) / 2, NX_DY);
+    }
+}
+
+static int nx_band_y0(void) { return NX_TOP - 1 < 0 ? 0 : NX_TOP - 1; }       // a lit tube's haze fills the whole glass
+static int nx_band_y1(void) { return NX_BOT + 1; }
+
+static void draw_nixie_time(const char *text)         // text is "HH:MM:SS" (' ' = dark tube)
+{
+    target = fb;
+    for (int y = nx_band_y0(); y <= nx_band_y1(); y++) memcpy(&fb[y * W], &nixie_store[y * W], W * sizeof(uint16_t));
+    int k = 0;
+    for (int c = 0; c < CELLS; c++) {
+        if (cell_kind[c] == ':') continue;
+        if (text[c] != ' ') {
+            nx_lit_tube(k);                                               // haze, then the glowing wire, then the mesh in front
+            nx_draw_lit(text[c] - '0', nx_tx[k] + (NX_TW - NX_DW) / 2, NX_DY);
+            nx_mesh_front(k);
+        }
+        k++;
+    }
+    float dy0 = NX_DY + NX_DH / 2.0f - 14.0f, dy1 = NX_DY + NX_DH / 2.0f + 14.0f;
+    float c1 = (nx_tx[1] + NX_TW + nx_tx[2]) / 2.0f, c2 = (nx_tx[3] + NX_TW + nx_tx[4]) / 2.0f;
+    nx_dot(c1, dy0); nx_dot(c1, dy1); nx_dot(c2, dy0); nx_dot(c2, dy1);
+}
+
+// ------------------------------------------------------------------------------
 // Display transfer. After the first full picture of a screen, the photo and the clock only send the
 // rows that change (the rows with LEDs, or the band with the digits).
 // ------------------------------------------------------------------------------
@@ -863,8 +1146,8 @@ static void poll_serial(void)                                      // called fro
 // ------------------------------------------------------------------------------
 // The three screens
 // ------------------------------------------------------------------------------
-typedef enum { SHOW_SCENE, SHOW_PHOTO, SHOW_CLOCK, SHOW_LEDCLOCK, SHOW_COUNT } show_t;
-static const char *const show_name[SHOW_COUNT] = { "ImsaiGuy title scene", "IMSAI front panel", "jelly clock", "LED clock" };
+typedef enum { SHOW_SCENE, SHOW_PHOTO, SHOW_CLOCK, SHOW_LEDCLOCK, SHOW_NIXIE, SHOW_COUNT } show_t;
+static const char *const show_name[SHOW_COUNT] = { "ImsaiGuy title scene", "IMSAI front panel", "jelly clock", "LED clock", "Nixie clock" };
 
 static show_t show;
 static int led_y0, led_y1;                        // screen rows that contain LED glow
@@ -885,6 +1168,7 @@ static void draw_clock_now(time_t now)            // draws the clock screen that
     if (h12 == 0) h12 = 12;
     snprintf(text, sizeof text, "%2d:%02d:%02d", h12, tm.tm_min, tm.tm_sec);   // hour 1..9 gets a blank in front, not a zero
     if (show == SHOW_LEDCLOCK) draw_led_time(text);
+    else if (show == SHOW_NIXIE) draw_nixie_time(text);
     else draw_time(text);
 }
 
@@ -909,6 +1193,19 @@ static void enter_show(show_t s)                  // put a screen up in full
         last_sec = time(NULL);
         draw_clock_now(last_sec);
         rgb_set(RGB_LEVEL, RGB_LEVEL * 2 / 3, 0);  // amber
+        break;
+    case SHOW_NIXIE:
+        if (!nixie_store) {                       // first visit: draw the tubes once (takes a moment)
+            nixie_store = heap_caps_malloc(FB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            nx_mesh = heap_caps_calloc(W * H, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!nixie_store || !nx_mesh) { ESP_LOGE(TAG, "No memory for the Nixie background"); show = SHOW_SCENE; memcpy(fb, scene_store, FB_BYTES); break; }
+            nx_build_digits();
+            nx_render_bg(nixie_store);
+        }
+        memcpy(fb, nixie_store, FB_BYTES);
+        last_sec = time(NULL);
+        draw_clock_now(last_sec);
+        rgb_set(RGB_LEVEL, RGB_LEVEL / 4, 0);      // orange
         break;
     default:
         memcpy(fb, clock_store, FB_BYTES);
@@ -1048,12 +1345,13 @@ void app_main(void)
                 last_k = k;
                 continue;
             }
-        } else if (show == SHOW_CLOCK || show == SHOW_LEDCLOCK) {
+        } else if (show == SHOW_CLOCK || show == SHOW_LEDCLOCK || show == SHOW_NIXIE) {
             time_t now = time(NULL);
             if (now != last_sec) {
                 wait_sent();
                 draw_clock_now(now);
                 if (show == SHOW_LEDCLOCK) send_rows(led_band_y0(), led_band_y1());
+                else if (show == SHOW_NIXIE) send_rows(nx_band_y0(), nx_band_y1());
                 else send_rows(band_y0(), band_y1());   // only the band with the digits
                 last_sec = now;
                 continue;

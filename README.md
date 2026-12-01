@@ -2,7 +2,7 @@
 
 For the Waveshare ESP32-S3-LCD-1.47B (ST7789, 172 x 320, used as landscape 320 x 172).
 
-Four screens, changed by pressing the **BOOT** button (GPIO 0, low while pressed, 10K pull-up on the board; RESET only
+Five screens, changed by pressing the **BOOT** button (GPIO 0, low while pressed, 10K pull-up on the board; RESET only
 restarts the chip). After a reset it starts on the first screen. The on-board RGB LED (GPIO 38, WS2812B, byte order R,G,B)
 shows which screen is up.
 
@@ -12,6 +12,7 @@ shows which screen is up.
 | 2 | IMSAI 8080 front panel photo, its 44 LEDs animated from a recording of a real machine (30 fps, looping; it plays on in real time even while another screen is up) | red |
 | 3 | Real-time clock H:MM:SS (12 hour, no AM/PM mark, blank instead of a leading zero): glossy "jelly" digits, a different colour per position, in a red neon tube frame | blue |
 | 4 | Second clock, H:MM:SS (12 hour): old-school red seven-segment LED digits on black, unlit segments faintly visible, soft glow | amber |
+| 5 | Third clock, H:MM:SS (12 hour): six Nixie tubes with a honeycomb mesh, thin orange wire digits and neon colon dots; a blank hour leaves the first tube dark. Drawn once on the first visit (about 1.6 s) | orange |
 
 ### 1. Title scene
 
@@ -34,6 +35,12 @@ shows which screen is up.
 ### 4. LED clock
 
 <img src="assets/screen_led_clock.png" alt="LED clock screen as read back from the board" width="480">
+
+*Read back from the board's frame buffer (3x enlarged).*
+
+### 5. Nixie clock
+
+<img src="assets/screen_nixie_clock.png" alt="Nixie clock screen as read back from the board" width="480">
 
 *Read back from the board's frame buffer (3x enlarged).*
 
@@ -60,7 +67,7 @@ This builds, flashes, and sets the zone and the time over USB serial straight aw
 only the last part (use the ESP-IDF Python: it has pyserial). Flashing the merged image below erases the saved Wi-Fi
 settings: run `set_wifi.py` again.
 
-Serial commands (115200, USB): `Z<tz>`, `T<epoch>`, `W<ssid><TAB><password>`, `I` (status), `N` (start the NTP request over), `S0`..`S3` (show that screen, like pressing BOOT), `D` (dump the screen).
+Serial commands (115200, USB): `Z<tz>`, `T<epoch>`, `W<ssid><TAB><password>`, `I` (status), `N` (start the NTP request over), `S0`..`S4` (show that screen, like pressing BOOT), `D` (dump the screen).
 
 ## Ready-to-flash image
 
@@ -70,7 +77,7 @@ Any 1.47B board; replace COM9; hold BOOT while pressing RESET if it will not ent
 python -m esptool --chip esp32s3 -p COM9 -b 460800 write_flash 0x0 firmware\imsai_clock_merged_0x0.bin
 ```
 
-SHA-256 `D6F2127AB06FC11FC0F2CC53B64C732FF4BD1A47A885ACE8815F792ACAD80C91`
+SHA-256 `5512173704C94A5F0F4F8CD8463B3688B95F3A99CA9A773E178B1B696CAC010C`
 
 Then run `python tools\set_wifi.py COM9` and `python tools\set_time.py COM9` (time zone).
 
